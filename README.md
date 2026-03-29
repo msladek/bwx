@@ -20,7 +20,7 @@ A lightweight python wrapper for the Bitwarden CLI.
 1. Get the script from the repository and install somewhere in your `PATH`
    ```bash
    wget https://raw.githubusercontent.com/msladek/bwx/refs/heads/main/bwx.py
-   chmod +x bwx
+   chmod +x bwx.py
    mv bwx.py ~/bin/bwx
    ```
 2. Create a config fitting your needs, see `Configuration` section below:
@@ -57,6 +57,7 @@ bwx cp <item>
 | `clipboard_copy_cmd`      | `[] (disabled)`   | Clipboard copy command      |
 | `clipboard_clear_cmd`     | `[] (disabled)`   | Clipboard clear command     |
 | `clipboard_clear_timeout` | `30`              | Seconds before auto-clear   |
+| `post_copy_cmd`           | `[] (disabled)`   | Command run after copy      |
 
 You can override the default config by creating a YAML file.
 The script will look for config files in:
@@ -82,4 +83,8 @@ clipboard_clear_cmd: # disabled if empty
   - "--clear"
   - "--clipboard"
 clipboard_clear_timeout: 30 # seconds
+
+post_copy_cmd: # disabled if empty
+  - "paplay"
+  - "/usr/share/sounds/freedesktop/stereo/message.oga"
 ```
