@@ -58,6 +58,7 @@ bwx cp <item>
 | `clipboard_clear_cmd`     | `[] (disabled)`   | Clipboard clear command     |
 | `clipboard_clear_timeout` | `30`              | Seconds before auto-clear   |
 | `post_copy_cmd`           | `[] (disabled)`   | Command run after copy      |
+| `post_clear_cmd`          | `[] (disabled)`   | Command run after clear     |
 
 You can override the default config by creating a YAML file.
 The script will look for config files in:
@@ -86,5 +87,8 @@ clipboard_clear_timeout: 30 # seconds
 
 post_copy_cmd: # disabled if empty
   - "paplay"
-  - "/usr/share/sounds/freedesktop/stereo/message.oga"
+  - "/usr/share/sounds/freedesktop/stereo/device-added.oga"
+post_clear_cmd: # disabled if empty
+  - "paplay"
+  - "/usr/share/sounds/freedesktop/stereo/device-removed.oga"
 ```

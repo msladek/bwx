@@ -5,7 +5,6 @@ from pathlib import Path
 import os
 import sys
 import shutil
-import signal
 import subprocess
 from subprocess import SubprocessError
 import time
@@ -21,6 +20,7 @@ class Config:
   clipboard_clear_cmd: List[str] = field(default_factory=lambda: [])
   clipboard_clear_timeout: int = 30 # seconds
   post_copy_cmd: List[str] = field(default_factory=lambda: [])
+  post_clear_cmd: List[str] = field(default_factory=lambda: [])
 
   CFG_PATHS = (
     Path("/etc/bwx.yml"),
@@ -49,6 +49,8 @@ class Config:
   def is_clear_enabled(self) -> bool: return bool(self.clipboard_clear_cmd)
 
   def is_post_copy_enabled(self) -> bool: return bool(self.post_copy_cmd)
+
+  def is_post_clear_enabled(self) -> bool: return bool(self.post_clear_cmd)
   
   def validate(self) -> "Config":
     if not self.transient_dir:
@@ -62,6 +64,8 @@ class Config:
       raise ValueError(f"command '{self.clipboard_clear_cmd[0]}' not found")
     if self.is_post_copy_enabled() and not shutil.which(self.post_copy_cmd[0]):
       raise ValueError(f"command '{self.post_copy_cmd[0]}' not found")
+    if self.is_post_clear_enabled() and not shutil.which(self.post_clear_cmd[0]):
+      raise ValueError(f"command '{self.post_clear_cmd[0]}' not found")
     if self.is_clear_enabled() and self.clipboard_clear_timeout <= 0:
       raise ValueError("clipboard clear timeout must be positive")
     return self
@@ -123,10 +127,10 @@ class Session:
       self.session_file.unlink(missing_ok=True)
 
 class CopyCommand:
-  PID_FILE_NAME = "bw_clear.pid"
+  TOKEN_FILE_NAME = "bw_clear.token"
   def __init__(self, cfg: Config):
     self.cfg = cfg
-    self.pid_file = self.cfg.get_transient_path() / self.PID_FILE_NAME
+    self.token_file = self.cfg.get_transient_path() / self.TOKEN_FILE_NAME
 
   def execute(self, item: str) -> None:
     if not self.cfg.is_copy_enabled():
@@ -136,56 +140,42 @@ class CopyCommand:
     except SubprocessError: return # bw_cmd prints error message
     logger.debug(f"copying to clipboard...")
     copy_process = subprocess.Popen(self.cfg.clipboard_copy_cmd, stdin=subprocess.PIPE, text=True)
-    timer_cleared = self._copy_clear_cancel()
+    token = self._update_token()
     copy_process.communicate(pw)
+    self._copy_clear_fork(token)
     if copy_process.returncode == 0:
       logger.debug(f"copy done")
-      self._copy_clear_fork()
       self._run_post_copy_cmd()
     else:
-      if timer_cleared: self._copy_clear_fork()
       raise SubprocessError(f"copy command failed: {copy_process.returncode}")
 
-  def _copy_clear_fork(self) -> None:
+  def _has_token(self, token: str) -> bool:
+    try:
+      return self.token_file.read_text() == token
+    except FileNotFoundError:
+      return False
+
+  def _update_token(self) -> str:
+    token = os.urandom(16).hex()
+    self.token_file.write_text(token)
+    return token
+
+  def _copy_clear_fork(self, token: str) -> None:
     if not self.cfg.is_clear_enabled():
       logger.debug("copy clear not enabled, skipping")
       return
     if os.fork() != 0: return # parent exits
-    pid = os.getpid()
-    logger.debug(f"{pid}:forked")
+    logger.debug(f"{token[:6]}:forked")
     if not self.cfg.debug: os.setsid() # detach from tty/signals
-    signal.signal(signal.SIGTERM, lambda signum, frame: self._copy_clear_cleanup(signum))
     try:
-      self.pid_file.write_text(str(pid))
-      logger.debug(f"{pid}:sleeping for {self.cfg.clipboard_clear_timeout}s")
+      logger.debug(f"{token[:6]}:sleeping for {self.cfg.clipboard_clear_timeout}s")
       time.sleep(self.cfg.clipboard_clear_timeout)
-      logger.debug(f"{pid}:clearing clipboard")
+      if not self._has_token(token): return
       subprocess.run(self.cfg.clipboard_clear_cmd)
+      logger.debug(f"{token[:6]}:clearing clipboard")
+      self._run_post_clear_cmd()
     finally:
-      self._copy_clear_cleanup()
-      os._exit(0)
-
-  def _copy_clear_cancel(self) -> bool:
-    if not self.pid_file.is_file(): return False
-    pid = int(self.pid_file.read_text())
-    try:
-      os.kill(pid, signal.SIGTERM)
-      logger.debug(f"sent SIGTERM to existing process {pid}")
-      return True
-    except ProcessLookupError:
-      logger.debug(f"process {pid} not found, likely already gone")
-      return False
-
-  def _copy_clear_cleanup(self, signum=None) -> None:
-    pid = str(os.getpid())
-    if signum is not None:
-      logger.debug(f"{pid}:received cleanup signal {signum}")
-    try:
-      if self.pid_file.read_text() == pid:
-        self.pid_file.unlink(missing_ok=True)
-        logger.debug(f"{pid}:removed its PID file")
-    except FileNotFoundError: pass
-    if signum is not None:
+      logger.debug(f"{token[:6]}:exiting")
       os._exit(0)
 
   def _run_post_copy_cmd(self) -> None:
@@ -193,6 +183,12 @@ class CopyCommand:
       logger.debug("post copy command not enabled, skipping")
       return
     subprocess.Popen(self.cfg.post_copy_cmd)
+
+  def _run_post_clear_cmd(self) -> None:
+    if not self.cfg.is_post_clear_enabled():
+      logger.debug("post clear command not enabled, skipping")
+      return
+    subprocess.Popen(self.cfg.post_clear_cmd)
 
 class Bwx:
   def __init__(self, cfg: Config, cli_input: CliInput):
