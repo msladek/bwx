@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from subprocess import SubprocessError
 import time
-from typing import List
+from typing import List, Protocol
 import yaml
 
 @dataclass
@@ -93,38 +93,71 @@ class Session:
   SESSION_ENV = "BW_SESSION"
   def __init__(self, cfg: Config):
     self.cfg = cfg
-    self.session_file = self.cfg.get_transient_path() / self.SESSION_ENV
+    self.store: SessionStore = (
+      KeyctlStore(f"bwx:{self.SESSION_ENV}") if shutil.which("keyctl")
+      else FileStore(cfg.get_transient_path() / self.SESSION_ENV)
+    )
 
   def unlock(self) -> str:
-    token = os.getenv(self.SESSION_ENV)
-    if token: return token    
-    token = self._load_session()
-    if not token: 
+    token = os.getenv(self.SESSION_ENV) or self.store.load()
+    if not token:
       logger.debug("unlocking vault...")
       token = subprocess.check_output([self.cfg.bw_cmd, "unlock", "--raw"], text=True).strip()
       if not token: raise ValueError("no session token received")
-      self._save_session(token)
+      self.store.save(token)
     os.environ[self.SESSION_ENV] = token
     return token
-
-  def _load_session(self) -> str:
-    if self.session_file.is_file():
-      logger.debug(f"loading session from {self.session_file}")
-      return self.session_file.read_text()
-    return ""
-
-  def _save_session(self, token: str) -> None:
-    logger.debug(f"saving new session token to {self.session_file}")
-    self.session_file.parent.mkdir(parents=True, exist_ok=True)
-    self.session_file.touch(exist_ok=True)
-    self.session_file.chmod(0o600)
-    self.session_file.write_text(token)
 
   def clear(self) -> None:
     logger.debug("clearing session")
     os.environ.pop(self.SESSION_ENV, None)
-    if self.session_file.is_file():
-      self.session_file.unlink(missing_ok=True)
+    self.store.clear()
+
+class SessionStore(Protocol):
+  def load(self) -> str: ...
+  def save(self, token: str) -> None: ...
+  def clear(self) -> None: ...
+
+class KeyctlStore:
+  def __init__(self, key_name: str):
+    self.key_name = key_name
+
+  def _key_id(self) -> str:
+    res = subprocess.run(["keyctl", "request", "user", self.key_name], capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+  def load(self) -> str:
+    key_id = self._key_id()
+    if not key_id: return ""
+    logger.debug(f"loading session from keyctl ({self.key_name})")
+    return subprocess.check_output(["keyctl", "pipe", key_id], text=True).strip()
+
+  def save(self, token: str) -> None:
+    logger.debug(f"saving session to keyctl ({self.key_name})")
+    subprocess.run(["keyctl", "padd", "user", self.key_name, "@u"], input=token, text=True, check=True, stdout=subprocess.DEVNULL)
+
+  def clear(self) -> None:
+    key_id = self._key_id()
+    if key_id: subprocess.run(["keyctl", "unlink", key_id, "@u"], check=False)
+
+class FileStore:
+  def __init__(self, path: Path):
+    self.path = path
+
+  def load(self) -> str:
+    if not self.path.is_file(): return ""
+    logger.debug(f"loading session from {self.path}")
+    return self.path.read_text().strip()
+
+  def save(self, token: str) -> None:
+    logger.debug(f"saving session to {self.path}")
+    self.path.parent.mkdir(parents=True, exist_ok=True)
+    self.path.touch(exist_ok=True)
+    self.path.chmod(0o600)
+    self.path.write_text(token)
+
+  def clear(self) -> None:
+    self.path.unlink(missing_ok=True)
 
 class CopyCommand:
   TOKEN_FILE_NAME = "bw_clear.token"
